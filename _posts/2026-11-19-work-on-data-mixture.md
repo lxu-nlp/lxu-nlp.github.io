@@ -82,32 +82,12 @@ Method: Combines 22 sources spanning web text, books, academic writing, code, an
 Insight: Source diversity improves cross-domain performance in its comparisons and enables evaluation by source. The results support diversity, while leaving the optimal mixture weights open.  
 <https://arxiv.org/abs/2101.00027>
 
-**Scaling Language Models: Methods, Analysis & Insights from Training Gopher**. Rae et al.; DeepMind. 2021  
-Method: Applies MassiveText rules for word length, stopwords, symbols, and repeated lines / paragraphs / n-grams, alongside near-document deduplication and benchmark-overlap filtering.  
-Insight: Turns common forms of noise into inexpensive, reproducible statistical rules. Gopher / MassiveText filters became important baselines for RefinedWeb, FineWeb, and Dolma.  
-<https://arxiv.org/abs/2112.11446>
-
 **Deduplicating Training Data Makes Language Models Better**. Lee et al.; Google Research et al. 2021 preprint; ACL'22  
 Method: Combines exact substring matching with approximate document deduplication; measures memorization and train–validation overlap.  
 Insight: Tested models emit memorized text about 10× less frequently and need fewer steps for comparable or better performance. Deduplication improves both training efficiency and evaluation validity.  
 <https://aclanthology.org/2022.acl-long.577/>
 
-**Documenting Large Webtext Corpora: A Case Study on the Colossal Clean Crawled Corpus**. Dodge et al.; AI2 et al. EMNLP'21  
-Method: Audits C4's source domains, machine-generated content, benchmark overlap, and text retained or removed by filtering.  
-Insight: Word blocklists disproportionately remove text from and about minority individuals. Cleaning decisions shape representation, so audits should report what was removed.  
-<https://aclanthology.org/2021.emnlp-main.98/>
-
 ### Web cleaning and learned selection
-
-**The RefinedWeb Dataset for Falcon LLM: Outperforming Curated Corpora with Web Data, and Web Data Only**. Penedo et al.; TII. 2023  
-Method: Uses Trafilatura extraction, language identification, Gopher-style quality / repetition rules, and line cleaning; combines word 5-gram MinHash, exact substring deduplication above 50 tokens, and URL deduplication across processing partitions. Filtering is heuristic apart from language identification.  
-Insight: Carefully processed web-only data outperforms contemporary curated corpora; filtering and deduplication both contribute. Cutting, loss-masking, or dropping documents containing exact duplicate spans shows no significant zero-shot difference in its experiments.  
-<https://arxiv.org/abs/2306.01116>
-
-**Dolma: An Open Corpus of Three Trillion Tokens for Language Model Pretraining Research**. Soldaini et al.; AI2. 2024  
-Method: Builds a multi-source corpus with Gopher / C4 rules, toxicity classifiers, PII masking, and Bloom-filter-based URL / document / paragraph deduplication; releases the pipeline and data ablations.  
-Insight: Rules remove different kinds of content, making their combination an empirical question. PII removal versus masking has no measurable performance effect in its ablations, where little data is affected; broader filtering costs remain setting-dependent.  
-<https://arxiv.org/abs/2402.00159>
 
 **The FineWeb Datasets: Decanting the Web for the Finest Text Data at Scale**. Penedo et al.; Hugging Face. 2024  
 Method: Ablates extraction, per-crawl MinHash, and filter groups through training. Rejects documents with punctuation-line fraction ≤0.12, duplicated-line character fraction ≥0.1, or short-line fraction ≥0.67. FineWeb-Edu uses Llama-3-70B labels for 460K pages, a linear regressor on frozen embeddings, and a retention threshold of ≥3.  
@@ -142,16 +122,6 @@ Insight: Resampling outperforms top-score selection in its general-domain compar
 Method: Trains a small reference model, then a proxy with Group DRO over worst-domain excess loss; averages domain weights over time and uses the resulting static mixture for a larger model. Excess loss is proxy loss − reference loss, measuring learnable headroom.  
 Insight: On The Pile, a 280M proxy guides an 8B model to +6.5 points in average few-shot accuracy and baseline accuracy with 2.6× fewer steps. Even downweighted domains improve, demonstrating the importance of cross-domain transfer.  
 <https://arxiv.org/abs/2305.10429>
-
-**DoGE: Domain Reweighting with Generalization Estimation**. Fan et al.; EPFL. 2023 preprint / 2024 revision  
-Method: Approximates generalization gain through alignment between training-domain gradients and target-loss gradients; learns domain weights with bilevel proxy optimization and transfers them to a larger model.  
-Insight: Captures inter-domain dependencies and improves target perplexity even when the target domain is absent from the training corpus. Training utility depends on transfer relationships beyond domain names or standalone scores.  
-<https://arxiv.org/abs/2310.15393>
-
-**Skill-it! A Data-Driven Skills Framework for Understanding and Training Language Models**. Chen et al.; Stanford, University of Chicago, UW–Madison et al. 2023  
-Method: Estimates a directed dependency graph from how training one skill improves loss on others, then samples online using the graph and current losses.  
-Insight: Learning prerequisite skills can reduce the data needed for a target skill. Semantic labels alone do not guarantee a useful skill graph; nearly complete or empty dependency structures limit curriculum gains.  
-<https://arxiv.org/abs/2307.14430>
 
 **Rho-1: Not All Tokens Are What You Need**. Lin et al.; Microsoft, Xiamen, Tsinghua et al. 2024  
 Method: Trains a reference LM on high-quality target data and computes token-level reference losses. Selective Language Modeling optimizes high excess-loss tokens while retaining their context.  
