@@ -2,118 +2,81 @@
 layout: post
 title: "Notes on RSI"
 date: 2026-12-03
+last_modified_at: 2026-12-07
 categories: [Notes]
 tags: [llm, rsi]
-math: true
-mermaid: true
 ---
 
-A calendar agent handles ordinary bookings but creates a duplicate when someone changes the time zone. A team could fix the tool wrapper, train the model on successful repairs, or ask a researcher agent to discover which intervention works. All three might improve the calendar score. Only the last one even tests who can do the research, and a successful researcher can still be the same frozen model in every round.
+A simulated customer asks an agent to cancel a booking. Several bookings fit the request. If the agent guesses the right one, should it get credit? In **EnvOpt**, the first version of the scoring program would reward that guess. A review agent caught the problem before training. Fixing the scorer changed what *every subsequent attempt* would teach the model. [EnvOpt, Figure 12][envopt-case]
 
-I use **recursive self-improvement (RSI)** here for the question *how does the result of one improvement round help produce the next improvement?* Papers use the term at different strengths. Three observations help read the claims:
+In that experiment, a model's mistakes help determine what it practices next. Some teams go a step further with **recursive self-improvement (RSI)** and give the updated system responsibility for improving its successor. Two questions help distinguish the experiments. **What does round two inherit? Who decides what to try in round two?** [EnvOpt, §3][envopt] · [RSI-Env, §3][rsienv] · [Inherent Laboratories' December 4 research post][editor]
 
-- **A model produced training material.** An earlier model wrote examples for a successor. This establishes where the data came from. A fixed teacher and a fixed recipe are sufficient.
-- **Feedback changed the training process.** The student's errors determined what the teacher generated, selected, or scored next. The teacher can stay frozen while the curriculum adapts.
-- **The improved system became an improver.** An accepted successor took over part of the next round's research. To find out whether it became *better at improving*, give the old and new researchers the same starting student, budget, and unseen research problem.
+## EnvOpt trains a student on the mistakes it is making now
 
-As of December 2026, foundation labs have documented the first two patterns in considerable detail. The third has direct, smaller-scale demonstrations. For a team that already fine-tunes models, data is a promising entry point when a trustworthy check can be reused across many attempts. The difficult part is deciding which examples will teach a particular student something it can use elsewhere. [OpenAI's data disclosure][terra] · [Anthropic's automated research experiment][aar] · [Sakana AI's two-round experiment][mass] · [DataSense-Bench][datasense]
+In their December 3 paper revision, researchers from Fudan, Microsoft, Shanghai Jiao Tong, and Harvard describe two agents with different jobs. A Qwen **student** learns to use tools. A separate **data agent** reads its attempts and builds practice environments for it. Here is how one round works. [EnvOpt paper][envopt] · [Team's implementation][envopt-code]
 
-## What changes between rounds?
+1. **Choose a behavior to teach.** The data agent reads the student's tool calls and their results on public validation tasks. It identifies a failure and specifies the behavior a new training exercise should elicit. In the booking exercise, the agent should establish which reservation the customer means *before* taking action.
+2. **Build and test the exercise.** A builder writes a simulated service, a task with a starting state, and a program that scores the attempt. The student tries it. A separate reviewer inspects the code and the trial runs. In the booking example, the first repair required the agent to clarify, but insisted on a literal question mark. After another review, the scorer accepted natural phrasing and checked that the agent clarified, retrieved the invoice, canceled the intended booking, and issued exactly one refund to the original card. [Booking example, Figure 12][envopt-case]
+3. **Update the student.** A fixed training service runs the student several times on each accepted task. Reinforcement learning uses differences in reward among those attempts to update the student's weights. If every attempt earns the same reward, that group offers no signal about which behavior to favor. [Training procedure][envopt-code] · [EnvOpt, Appendix D][envopt]
+4. **Choose the next batch.** The data agent compares the behavior it wanted to teach with the training rewards and the updated student's development runs. It can repair an exercise, reuse it, or target another failure. The student keeps its new weights. The data agent keeps the environments and experiment record. The researchers reserve the private splits for the final evaluation. [EnvOpt, §§4–5][envopt]
 
-The paradigms overlap. A model can generate a curriculum and then update its weights on it. The useful distinction is which decision the improvement process is allowed to change. Here is one round of each design, followed by what survives into the next.
+The team compared this with generating 1,000 tasks once from the starting student's behavior. With Qwen3-4B, the initial model averaged **22.08%**, training on the fixed pool gave **22.10%**, and EnvOpt reached **38.30%** with a budget of 96 tasks per round for ten rounds. These are averages over the held-out splits of three tool-use benchmarks, with a separate training run for each. The result measures the whole process of diagnosing errors, checking the exercises, and refreshing the data. The same researcher model chose the exercises throughout. [Results and baselines, Table 1][envopt-table]
 
-| What can change | How one round works | What the next round inherits |
+Other teams make different decisions at this step. Alibaba's **Qwen** team rewards its task proposer most for valid problems that the current solver gets right about half the time. As the solver improves, the proposer has to find harder problems to earn the same reward. For **GLM-5.3**, Z.ai used agents to write scoring programs and inspected solver attempts for ways that unfinished work could still earn credit. A scoring program had to accept a known solution and reject both an empty attempt and an unfinished one before the team used it for training. [Qwen's Skill Self-Play, §3][qwen] · [Z.ai's GLM-5.3 release report][zai]
+
+## In RSI-Env the revised agent takes over the research
+
+What changes if the student also chooses the next experiment? In a November 1 study, Fudan, Shanghai AI Laboratory, and collaborators gave an agent a broad goal of improving its knowledge. The agent could edit its **harness** (the prompts and code that run the model) or train new model weights. The team withheld the benchmark name and scores from the agent. [RSI-Env, §§3–4][rsienv]
+
+| Stage | Who acted and what changed | SimpleQA accuracy |
 | --- | --- | --- |
-| **Agent harness** | Keep the LLM frozen. Try edits to its prompts, memory, tools, or control flow. In **RRSI**, a critic screens for edits specific to the benchmark and a pruner removes changes whose benefit does not justify their cost. | The selected harness. The same model can now do a better job because it gets different context or can use a tool differently. [RRSI][rrsi] |
-| **Training tasks and curriculum** | A proposer writes tasks, a solver attempts them, and a checker scores the attempts. In **Skill Self-Play**, those attempts influence which sorts of tasks the proposer should write next. | An updated solver and proposer, plus reusable instructions for constructing tasks. We walk through this loop below. [Skill Self-Play, §3][skillsp] |
-| **The model that does the improving** | In **MASS**, copies of the same model design a team workflow, execute it, and judge the result. The team searches for a better workflow with weights fixed, then trains on selected executions. | The new checkpoint returns as worker, workflow designer, and judge. After two rounds it won 69.9% of comparisons against the base under external judges on three held-out synthetic research tasks. Transfer was uneven. [MASS, Table 1][mass] |
-| **The learning algorithm** | Give an agent candidate update rules to edit. Train fresh learners with each proposal and use their game performance to select the rule. DeepMind applied **AlphaEvolve** to how game-playing algorithms weight the consequences of past decisions. | An algorithm that can train future learners. The search objective and evaluation games still come from the researchers. [DeepMind's algorithm-discovery study][evolve] |
+| Starting point | The original model ran with a minimal harness. | 82% |
+| First update | The agent edited its harness and kept the original weights. A separate controller checked that the submitted version could run, then handed it the experiment records. | 85% |
+| Second update | **The agent running the new harness** wrote 48 prompt–answer pairs, including examples about units and definitions. It trained the model on them for two passes through the data. | 88% |
 
-A system can also leave the choice of intervention to the agent. **RSI-Env** lets an agent edit its harness, design data, or train a checkpoint. A separate host evaluates and versions the candidates. In its *Self* condition the accepted model and harness take over the research record. One run improved GPQA Diamond from 65.2% to 73.2% through a harness change alone. A higher agent score can therefore be real even when the underlying weights have learned nothing new. [RSI-Env, §4][rsienv]
+The researchers measured each version on 500 sampled factual questions, averaging three evaluations. The controller's check only established that a version could run. The final version also fell from **65.2% to 53.0%** on GPQA Diamond, a science reasoning benchmark. The run establishes who made the second change and where that change helped. Whether the first agent could have devised an equally good training set remains open. [Knowledge run, Figure 4 and Table 1][knowledge]
 
-## Inside a data improvement loop
+## Sakana AI trains one model to design, execute, and judge the next workflow
 
-For the calendar agent, a training episode can include the user's request, the starting calendar, the sequence of actions the agent takes, and a check on the final state. Each is a different place to intervene. A realistic request exercises understanding. A starting calendar with an existing meeting makes duplicates possible. A corrected action sequence demonstrates a repair. A final-state check lets the agent discover a repair for itself.
+Sakana AI and UC Berkeley's October 12 **MASS** experiment starts with copies of one 27-billion-parameter model. One copy writes a plan for a research team, others carry it out, and another judges the work. For example, one plan required the data specialist to check that a simulated historical trade used only information available on the trade date. The check became part of what the specialist had to deliver to the next worker. [Sakana AI's walkthrough][mass-blog]
 
-```mermaid
-flowchart LR
-    A[Current student] --> B[Attempts on development tasks]
-    B --> C[Choose tasks or revise the checker]
-    C --> D[Generate and score fresh attempts]
-    D --> E[Train a candidate student]
-    E --> F[Evaluate the candidate]
-    F -->|Accepted student| A
-    F -->|Remaining failures| C
-```
+1. **Search with the weights fixed.** The team executes a candidate plan and produces files and a report. The judge compares that work with the best result so far and explains its preference. The designer reads that feedback and revises the plan.
+2. **Turn the best plan into training data.** For each training task, the team executes the selected plan 18 times. The model ranks the results. The researchers use up to 15 runs to train the shared model on what the coordinator and workers said and did. They remove the written plan from the coordinator's training prompt so it must learn how to organize the work from the task itself.
+3. **Put the trained model back in all three jobs.** In the next cycle the new weights determine which plans get proposed, how well the workers carry them out, and which attempts become training data. [MASS procedure][mass-blog] · [Authors' paper, §3][mass-paper]
 
-### Start with a fixed task and checker
+After two cycles, outside model judges preferred the new model's work to the original's in **69.9%** of comparisons with a winner on three synthetic tasks held out from training. To isolate the value of the plans, the researchers then gave the *same original worker* plans found by the first-round system or by the original system. The later plans won **64%** of comparisons, averaged across 12 tasks and 11 search iterations. That locates some benefit in the plans themselves. All three roles participated in discovering them, so the experiment leaves their individual contributions unresolved. [MASS paper, Figure 3 and Table 1][mass-paper]
 
-Suppose the student handles a time-zone correction correctly on one attempt in five. Run it several times, check the final calendar, and train on the successful attempts. For a fixed task $$x$$, if the student samples a trajectory $$y$$ from $$\pi_t$$ and the checker accepts it with probability $$v(x,y)$$, the distribution of retained trajectories is
+## How foundation-model teams use these steps
 
-$$
-q_t(y\mid x) = \frac{\pi_t(y\mid x)\,v(x,y)}{\mathbb{E}_{y'\sim\pi_t(\cdot\mid x)}[v(x,y')]}.
-$$
+**Anthropic tested whether one Claude could improve another's training data.** In a study published August 28, Sonnet 5 chose data for an early Opus 4.8 checkpoint. The team fixed the training method. Sonnet proposed a dataset, the system trained a candidate, and a behavioral audit scored ten kinds of alignment failure. Results guided the next proposal. Candidates could be rejected for side effects such as refusing harmless requests. In about 60 hours, Sonnet tested over 50 proposals. The winning set used templates and public datasets to produce roughly 2,400 examples. Training on it closed 65% of the gap from the starting checkpoint to a perfect audit score. The released Opus 4.8 closed 72% on the same measure. Sonnet remained the researcher throughout this experiment. [Anthropic's report][anthropic] · [Frontier experiment, §6][anthropic-method]
 
-This assumes at least some attempts can pass. The checker concentrates training on a behavior the student already produces occasionally. If every attempt fails, filtering gives an empty dataset. The classic **STaR** recipe gives the model the known answer as a hint on failed problems. It tries the reasoning again and trains on accepted rationales with the hint removed from the student's input. Both approaches depend on information beyond the student's first guess. [STaR][star]
+**OpenAI describes a human decision inside the loop.** In its November 18 research report, a post-training researcher described asking an agent to build one evaluation task, reviewing and editing it, then having the agent produce the rest. A pretraining researcher on GPT-6.2 Astra credited a Codex suggestion with making their idea work. The first account tells us who decides what a good example looks like. The second records a contribution to a release, although the report gives no isolated score for that change. [OpenAI's researcher interviews][openai]
 
-The same environment supports different training methods. With **supervised fine-tuning**, a successful or corrected trace is the target to imitate. With **reinforcement learning**, the current student takes new actions and the checker rewards the outcome. With **on-policy distillation**, the student generates a continuation and a teacher scores tokens along the path the student actually took. This distinction matters if the duplicate has *already* been created. A pristine demonstration may never visit the state where the student needs to recover. [Anthropic's supervised training study][claude] · [GLM-5, §§3.4–3.5][glm5]
+**MiniMax describes how earlier checkpoints participated in M4 development.** Its December 4 release says early M4 versions helped construct and revise reinforcement-learning data, monitor training, and optimize infrastructure. The team described its day-to-day workflow in an earlier M2.7 engineering post. A researcher specifies an experiment. The agent prepares the data, launches the run, reads the logs, and tests fixes when it spots a problem. The researcher steps back in for consequential decisions. The M4 report identifies the work entrusted to earlier models but gives no controlled estimate of how much final model quality came from that work. [M4 release report][m4] · [M2.7 engineering account][m27]
 
-### Then let the student change what it practices
+**Google Cloud AI, Google DeepMind, and Penn State tested what to keep from a failed experiment.** Their agent proposed edits to a frozen model's harness and predicted which failed tasks an edit would fix. It then recorded what actually happened, including misses. When researchers moved to a new coding benchmark, they gave two runs the same starting harness and budget. One also received this record of earlier experiments. Across ten paired trials, keeping the record improved the final held-out score by an average of 2.36 points. Here the next researcher inherited evidence about which fixes had already failed. [November 29 paper revision, Table 3 and Appendix F][memory]
 
-The Qwen application team's **Skill Self-Play** is a concrete 2026 design for this step. Its proposer receives a reusable skill for constructing a family of tasks. It writes both a problem that the solver sees and a hidden verification contract, such as a set of tests. Multiple solver attempts estimate the success rate. Among valid tasks, the proposer gets most credit near a 50% solve rate. Easy tasks offer little practice, and tasks nobody can solve offer little usable feedback. The system also generates open-ended proposals to explore beyond the current skill library. [Skill Self-Play, §§3.1–3.3][skillsp]
+## Did the system get better at improving?
 
-There are two feedback paths. A stronger solver changes which tasks count as moderately difficult. Separately, execution feedback helps revise the skills used to generate future tasks. Both paths need a validity check because a broken problem can make a competent solver look challenged. In the calendar example, a useful escalation after mastering simple edits would be a recurring meeting whose single occurrence moves across time zones. The calendar is an illustrative example. Qwen evaluated the method on tool use and reasoning. [Skill Self-Play, §§3.2–3.4][skillsp]
+Inherent Laboratories and EPFL tested this directly in a December 3 paper. They froze the underlying language model and let an agent edit its own harness. Then they took the **original editor** and an **evolved editor**, gave each a fresh copy of the *same target harness*, the same experiment history, and the same editing budget. Each editor made three independent edits per target. The researchers compared the resulting agents' scores. Using identical starting code gives both editors the same opportunity to find a fix. [Study design, §§3.2–3.4][editor-paper]
 
-## What foundation-model teams have demonstrated
+Across five models and three benchmarks, every model produced a harness with better validation performance. On matched targets the evolved editors generally used fewer tokens per edit, yet their edits produced no consistent extra gain in task score. This is the question I would ask of the next RSI result. Once the improved agent takes over the research, **can it improve the same starting system more than its predecessor can, given the same budget?** [Authors' results and worked comparison][editor]
 
-### OpenAI — an earlier model supplies data for a successor
-
-OpenAI's training disclosure names **GPT-5.4 and GPT-5.5** as synthetic-data producers for **GPT-6.1 Terra**. That establishes a producer–student relationship. The disclosure gives no controlled comparison from which to estimate the value of either producer or whether Terra later improved the generation recipe. [Training-content summary, §2.5][terra]
-
-**GPT-Red** documents a stronger feedback link. OpenAI trained a specialist model against a population of defenders, then used examples from the trained specialist in GPT-5.6's robustness training. A changing population of models supplies new challenges, and the resulting data reaches a named production release. OpenAI reported roughly one-sixth as many failures on its hardest direct prompt-injection benchmark for GPT-5.6 Sol as for its best production model four months earlier. Several things changed between those releases, so that ratio measures the overall release improvement. [OpenAI's GPT-Red report][gptred]
-
-### Anthropic — improve a target answer, then search for a better recipe
-
-In **Teaching Claude Why**, Claude drafted advice for a user facing a difficult choice. It then received the transcript and a relevant passage from Anthropic's constitution and rewrote the answer. The revised answer became the training target. The model supplied a draft and a correction. People supplied the principles it could consult while correcting the draft. Removing the final rewrite raised the measured misalignment rate from about **1% to 19%** in the Sonnet 4 ablation. Anthropic reports using the broader techniques in production beginning with Opus 4.5. The numerical comparison belongs to the Sonnet experiment. [Training procedure, ablation, and production scope][claude]
-
-Anthropic's **automated alignment researcher** closes a different loop. A Claude researcher proposed a data or training intervention, trained a target model, inspected the benchmark feedback, and decided what to try next. In a frontier-scale experiment, **Sonnet 5 tried more than 50 interventions on an early Opus 4.8 checkpoint in 60 hours**. The winning recipe used just over 2,000 training examples. The researcher saw the consequences of its earlier choices and changed its next proposal. Sonnet remained the researcher throughout. The released Opus model served as a comparison for this experiment on an early checkpoint. [Frontier-checkpoint experiment][aar-frontier] · [Methods and held-out evaluations][aar]
-
-### Z.ai — improve the environment that supplies the reward
-
-For **GLM-5.3**, research agents turned patterns from real work into executable, multi-step tasks. Another agent attempted each task to test solvability. The team generated verifiers without exposing the reference solution to the verifier author, then used solver trajectories to find cases in which the checker rewarded incomplete work. It tested the checkers against known solutions, doing nothing, and unfinished states. Z.ai describes meaningful human involvement in this pipeline. [GLM-5.3 release report, environment scaling][glm53]
-
-Here the most useful training artifact can be a *revised test*. A calendar checker that asks only “does an event exist at the new time?” rewards creating a duplicate. A trajectory that passes that test while leaving the original meeting untouched reveals exactly which assertion is missing. Checking the original event's identity repairs the reward for **every future attempt** on that task. A model-written failure can improve training even if nobody ever imitates it.
-
-The earlier **GLM-5** report shows a complementary use of model-generated data. Later training stages can erode skills from earlier ones. Earlier stage checkpoints serve as teachers on their respective prompts, the current student samples continuations, and the teacher and student token probabilities provide a distillation signal. This uses the model family's own history to preserve skills and has a different purpose from generating new environments. [GLM-5, §3.5][glm5]
-
-## When is data the easiest place to start?
-
-**If a team can train a student and cheaply check a consequential outcome, data is often the easiest intervention to isolate.** The same calendar simulator can score many corrections while the optimizer and serving code stay fixed. For a team limited to a hosted model API, a tool-wrapper fix that updates the original event may be cheaper still. And if a reviewer must judge every answer personally, generating more examples merely moves the bottleneck to review.
-
-Two 2026 results put a bound on the claim. **DataSense-Bench** had agents rank groups of training trajectories and then actually fine-tuned on those groups. On multi-turn tool use, their first choices beat random selection by 0.35–1.78 percentage points. On terminal tasks some first choices underperformed random. **RSIBench-Data** allowed researchers to revise the strategy after training. Across four agents and six benchmarks, 58.33% of settings improved on the first valid attempt, but 78.26% of searches that continued past their best score ended below that peak. Checkpoint selection and official scoring also used the same task subset. These experiments show why the last researcher proposal, its best development score, and a fresh test result are three different measurements. [DataSense-Bench, Table 1][datasense] · [RSIBench-Data, §5 and limitations][rsidata]
-
-**The comparison I would run.** Split off entire calendar scenario families before generating data. Start each arm from the same checkpoint, retain the same original examples, and match training steps, rollout budget, and model-selection rules.
-
-| Training arm | What changes between rounds? | What the comparison measures |
-| --- | --- | --- |
-| Original mixture | Resample existing examples under the same training budget. | The gain available from additional training alone. |
-| Fixed synthetic expansion | Generate the full synthetic pool from the initial student's failures. Draw each round's batch from that pool. | Whether targeted synthetic examples help beyond more training on the original mixture. |
-| Adaptive synthetic expansion | Use the same generation recipe, but refresh each batch using the latest student's development failures. | Whether access to *current* failures pays for regenerating the curriculum. |
-
-Evaluate all arms on the untouched families and on routine bookings. Report the change in correct final calendars and duplicate rate, alongside the cost of generation, checking, and training. If refreshing the data wins, the result supports an adaptive curriculum even with a fixed researcher. If the researcher itself was updated, run a separate experiment. Give the original and updated researchers identical fresh students and equal budgets. Evaluate both resulting students on unseen cases. The difference tests whether the system got better at *finding* useful training data.
-
-[star]: https://arxiv.org/abs/2203.14465
-[mass]: https://pub.sakana.ai/mass/
-[rrsi]: https://arxiv.org/abs/2609.24972
-[skillsp]: https://arxiv.org/html/2607.22529v1
-[evolve]: https://arxiv.org/abs/2602.16928
-[rsienv]: https://arxiv.org/abs/2611.01736
-[terra]: https://cdn.openai.com/pdf/gpt-6-1-terra-eu-ai-act-public-summary-of-training-content.pdf#page=6
-[gptred]: https://openai.com/index/unlocking-self-improvement-gpt-red/
-[claude]: https://alignment.anthropic.com/2026/teaching-claude-why/
-[aar]: https://alignment.anthropic.com/2026/automated-alignment-researchers/
-[aar-frontier]: https://www.anthropic.com/research/automated-researchers-mitigate-alignment-failures
-[glm53]: https://z.ai/blog/glm-5.3
-[glm5]: https://arxiv.org/html/2602.15763v1
-[rsidata]: https://arxiv.org/html/2607.25886v1
-[datasense]: https://arxiv.org/html/2610.12190v1
+[envopt]: https://arxiv.org/html/2611.41901v2
+[envopt-table]: https://arxiv.org/html/2611.41901v2#S5.T1
+[envopt-code]: https://github.com/microsoft/EnvOpt
+[envopt-case]: https://arxiv.org/pdf/2611.41901v2#page=23
+[qwen]: https://arxiv.org/html/2607.22529v1
+[zai]: https://z.ai/blog/glm-5.3
+[rsienv]: https://arxiv.org/html/2611.01736v1
+[knowledge]: https://arxiv.org/html/2611.01736v1#S4.SS5
+[mass-blog]: https://pub.sakana.ai/mass/
+[mass-paper]: https://arxiv.org/html/2610.12176v1
+[anthropic]: https://www.anthropic.com/research/automated-researchers-mitigate-alignment-failures
+[anthropic-method]: https://alignment.anthropic.com/2026/automated-alignment-researchers/
+[openai]: https://openai.com/index/research-acceleration-jagged-frontier/
+[m4]: https://www.minimax.io/blog/m4
+[m27]: https://www.minimax.io/blog/minimax-m27
+[memory]: https://arxiv.org/html/2611.18856v2
+[editor]: https://inherentlabs.ai/research/waiting-for-godel
+[editor-paper]: https://arxiv.org/html/2612.06167v1

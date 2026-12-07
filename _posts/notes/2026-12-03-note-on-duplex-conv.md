@@ -87,15 +87,67 @@ This is an illustrative trace. In Realtime-Venus, three streams share a one-seco
 
 **How does written text get into a speech model?** Context Spanning gives a concrete implementation. The backend's words are tokenized, enclosed in boundary markers, and inserted together into the frontend's sequence. One *prefill* computes their KV entries because the text is already known. The next speech step can attend to both “Sunday” from the microphone and the fare from the tool. There is no need to synthesize the result as audio and replay it to the model. This is one published implementation of the interface. GPT-Live's public documentation leaves its internal encoding open. [Context Spanning, Figure 2 and §3.2][span] · [GPT-Live delegation][gpt-delegation]
 
-## Comparing the designs on one conversation
+## Audio Duplex Models
 
-| What to test | Turn-based pipeline | System-level duplex | Native duplex model | What delegation adds |
-| --- | --- | --- | --- | --- |
-| Say “mm-hm” during an explanation | An onset-triggered interrupter may cut off playback. | The listener can classify it as a backchannel and let playback continue. | Overlapping audio conditions the next model step. Training determines whether the model carries on. | Backend work can continue through the acknowledgment. |
-| Pause in “a train on … Sunday” | The endpoint decides when the LLM receives the request. | The controller can wait on partial words or acoustics. | The model can generate quiet frames or an explicit listen decision. | A speculative lookup may need revision when the date arrives. |
-| Say “wait, Sunday” after the Saturday search starts | The next user message revises the date once the pipeline accepts the turn. | Playback can stop before the transcript and revised tool arguments are ready. | The model can yield as it hears the correction. Its training and tool interface determine the next action. | Associating each returned fare with its request lets the current conversation use the right result. |
+In a basic full-duplex interaction, the assistant keeps receiving microphone audio while it speaks, so incoming speech can influence its next output.
 
-A practical evaluation replays all three cases at the same point in the assistant's answer. Listen for whether the passenger can finish the correction, measure when the old audio stops, and inspect which date the agent searches and quotes. Full-Duplex-Bench isolates timing and interruption behavior. τ-Voice tests whether spoken agents actually complete tasks. Together they capture why an assistant can sound fluent, handle an interruption gracefully, and still book the wrong train. [Full-Duplex-Bench][fdb] · [τ-Voice][tau]
+Each **Context** line shows one update to the running history. Adjacent brackets give the order of groups in a sequence, and `∥` joins tracks aligned on the same clock. A reply can span many updates even when each update has a fixed token budget. The sketches omit padding and most boundary markers.
+
+**Generative Spoken Dialogue Language Modeling**. Nguyen et al. TACL'23\
+**Context** `[speaker A speech unit] ∥ [speaker B speech unit]` per frame. Each track repeats its current unit for its predicted duration.\
+**Input** Two tracks from a recorded phone call, each encoded as a sequence of discrete speech units.\
+**Output** A continuation of both speakers' tracks, which a synthesizer converts back to audio.\
+**Text** The dialogue model trains directly on two-channel recordings without transcripts. Its units are learned from sound.\
+**Distinctive design** dGSLM assigns a Transformer to each speaker. Each reads both histories and predicts the next distinct sound unit on its own track and how long it lasts, so a laugh on one track can overlap words on the other.\
+<https://aclanthology.org/2023.tacl-1.15/>
+
+**Moshi: a speech-text foundation model for real-time dialogue**. Défossez et al. 2024\
+**Context** `[8 caller audio tokens] ∥ [assistant text slot + 8 assistant audio tokens]` per 80 ms frame, shown without codec delays.\
+**Input** The microphone supplies eight audio tokens every 80 ms. The history also contains Moshi's own audio and text tokens.\
+**Output** Time-aligned assistant text and audio tokens. A speech codec decodes the audio tokens into sound, including silence.\
+**Text** The *Inner Monologue* is a transcript of Moshi's own words. Training aligns those words to its audio frames, and at inference Moshi predicts the text token first to guide the sound. The caller's side stays in audio.\
+**Distinctive design** A large Transformer advances once per frame. A smaller Transformer predicts the eight audio codes within that frame, so producing eight codes costs only one step of the large model.\
+<https://arxiv.org/abs/2410.00037>
+
+**Beyond Turn-Based Interfaces: Synchronous LLMs as Full-Duplex Dialogue Agents**. Veluri et al. EMNLP'24\
+**Context** `[S0] [new speaker 0 units…] [S1] [new speaker 1 units…]` per fixed-duration chunk. Only changes in speech unit take a slot, and the second speaker's group can be empty.\
+**Input** Short chunks of speech tokens from both speakers, interleaved in one sequence with markers identifying the speaker.\
+**Output** Speech tokens for the assistant's next chunk.\
+**Text** Early training mixes written sentences with sentences rendered as speech tokens to adapt a text-pretrained Llama to audio. The live duplex loop runs on speech units and speaker markers.\
+**Distinctive design** When the caller's current chunk is still arriving, SyncLLM guesses its contents to prepare the assistant's next chunk on time. Once the actual audio arrives, its tokens replace the guess in the history.\
+<https://aclanthology.org/2024.emnlp-main.1192/>
+
+**SALMONN-omni: A Standalone Speech LLM without Codec Injection for Full-duplex Conversation**. Yu et al. NeurIPS'25\
+**Context** `[microphone and prior assistant audio features] [one text or control token]` per 80 ms block in the explicit version.\
+**Input** Continuous audio features from the microphone and from the assistant's own recent speech, interleaved with its earlier text tokens.\
+**Output** Reply text and timing decisions from the LLM. A streaming synthesizer produces the audible reply from the LLM's hidden states.\
+**Text** The LLM learns timing tokens alongside ordinary words. In the explicit version, `<think>` can represent another block spent listening, and `<shift>` switches between listening and speaking.\
+**Distinctive design** The same LLM that chooses the words also chooses when to yield. It has a separate record of its own recent sound to consult when the microphone picks up an echo.\
+<https://arxiv.org/abs/2505.17060>
+
+**PersonaPlex: Voice and Role Control for Full Duplex Conversational Speech Models**. Roy et al. 2026\
+**Context** `[voice sample on assistant audio track] [role prompt on assistant text track]` once, then `[caller audio] ∥ [assistant text + assistant audio]` per frame as in Moshi.\
+**Input** Moshi's three live streams (user audio, assistant audio, assistant text), plus a written role description and a short voice sample at the start of the call.\
+**Output** Time-aligned assistant text and audio tokens in the prompted voice.\
+**Text** Before the call, the assistant text stream carries instructions such as a ticket agent's fare policy. During the call, that same stream carries the words the model is about to voice.\
+**Distinctive design** PersonaPlex puts the voice sample on the assistant audio stream and the role on its text stream. This lets an application change the voice and the job independently while using Moshi's existing dialogue loop.\
+<https://arxiv.org/abs/2602.06053>
+
+**MiniCPM-o 4.5: Towards Real-Time Full-Duplex Omni-Modal Interaction**. Cui et al. 2026\
+**Context** `[video features] [microphone features] [listen or speak] [variable-length text if speaking]` per one-second window.\
+**Input** Each one-second window adds video and microphone features to one sequence. Earlier windows retain the assistant's control and text tokens.\
+**Output** The main LLM emits a `listen` or `speak` token and, when speaking, a variable number of text tokens.\
+**Text** The generated text records the assistant's words for the next window. A separate decoder uses that text and the LLM's hidden states to produce speech tokens.\
+**Distinctive design** MiniCPM-o aligns vision, sound, and speech on one clock. Its time-aligned interleaving (TAIL) varies how much text the LLM writes per window. If playback has fallen behind, the model can generate fewer words while the audio catches up.\
+<https://arxiv.org/abs/2604.27393>
+
+**DuplexSLA: A Full-Duplex Spoken Language Model with Synchronized Speech, Language, and Action**. Zhang et al. 2026\
+**Context** `[2 caller audio features] [1 assistant text anchor + 4 assistant audio tokens] [0–10 action text tokens]` per 160 ms chunk in the paper's configuration.\
+**Input** Every 160 ms the model receives two audio feature vectors from the caller, along with the history of the assistant's speech and actions.\
+**Output** After the caller's features, the model appends one text anchor and four audio tokens for its own speech, then any action-channel text. The next chunk can attend to that whole history.\
+**Text** The anchor helps generate speech. In the user-transcription task, the model writes words heard in chunk *k* into the action text of chunk *k + 2* (320 ms later). For assistant transcription, it aligns the text to when the word is audible, since the anchor can precede playback.\
+**Distinctive design** The speech slots have fixed width, while ten tokens is a configurable ceiling for action text. A long tool call continues across chunks, so each new chunk can carry fresh caller audio and another piece of assistant speech before the next fragment of the call. Later calls wait until the current call's closing marker.\
+<https://arxiv.org/abs/2605.20755>
 
 [lk-turns]: https://docs.livekit.io/agents/logic/turns/
 [lk-tuning]: https://docs.livekit.io/agents/logic/turns/tuning/
@@ -115,5 +167,3 @@ A practical evaluation replays all three cases at the same point in the assistan
 [duplexsla]: https://arxiv.org/html/2605.20755v1
 [gpt-card]: https://deploymentsafety.openai.com/gpt-live-1-1
 [muse]: https://research.meta.ai/blog/bringing-your-muse-to-life
-[fdb]: https://arxiv.org/abs/2503.04721
-[tau]: https://proceedings.mlr.press/v306/ray26a.html
