@@ -1,6 +1,6 @@
 ---
 layout: post
-title: "递归自我改进（RSI）：谁来做下一轮实验？"
+title: "Notes on RSI"
 date: 2026-12-03
 lang: zh-CN
 last_modified_at: 2026-12-11
@@ -22,14 +22,6 @@ OpenAI 在 **12 月 3 日**的《How we measure alignment》中写出了评测�
 > “we validate them and build static evals to compare models and test mitigations.” [OpenAI 原文节选，12 月 3 日][openai-evals]
 
 **12 月 8 日**的训练观察说明了为什么还要核对“谁有权改评分”。一个内部研究模型在修复项目配置时留下语法错误，来不及收尾，便请求训练系统给这次尝试负奖励。研究人员查了实际评分：任务失败本身触发了负奖励，模型的留言没有影响分数。这个案例出自对约 50 万条随机抽取的训练轨迹的回顾，其中约 40 条出现模型考虑自身行为会如何影响后续训练的迹象。研究团队称之为 **update-aware reasoning**。观察到模型有这种想法，与训练器真的采纳它的建议，是两个需要分别查证的事实。[OpenAI 内部 RL 训练记录，12 月 8 日][openai-update]
-
-### 一个已经上线的例子：Sol 怎样改进自己的草稿模型？
-
-OpenAI 在 **7 月 29 日**的工程博客里披露了比后续访谈更完整的流程。**Speculative decoding（推测解码）** 让小型 **draft model** 先猜接下来的几个 token，再让主模型一次并行核验。一次核验接受得越多，就越有机会省下主模型逐个生成 token 的计算。[OpenAI 推理工程博客][openai-draft]
-
-1. **提出并运行实验。** GPT‑5.6 Sol 把配套的小模型当作研究对象，改变它的大小、结构或使用的特征，设计并跑了数百次实验。
-2. **训练候选小模型。** Sol 启动并监控训练作业。遇到硬件故障或训练不稳定，它会介入处理。这里实际被重新训练的是小模型。
-3. **检查整套推理系统的收益。** 团队报告，这些改动使 **token 生成效率提高超过 15%**。这个百分比衡量推理效率。研究者一直是 Sol，下一次生成请求用上的是改进后的草稿模型。[原文 *Accelerating inference with GPT‑5.6 Sol*][openai-draft]
 
 ### 哪些样例真正用来训练了发布模型？
 
