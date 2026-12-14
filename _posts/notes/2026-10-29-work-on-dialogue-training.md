@@ -17,15 +17,6 @@ teacher groundtruth behavior cloning: starting point
     - goal-oriented reward shaping for full-dialogue exploration
     - multi-turn credit assignment by goal-oriented dialogue-state guidance
 
-**多轮训练的三个粒度**
-
-| 方法 | 固定历史之后的采样范围 | 评分范围 | 策略更新范围 |
-|---|---|---|---|
-| [APIGen-MT](https://arxiv.org/abs/2504.03601) | 离线生成整段，SFT 时回放 | 整局验收 | 每个助手决策分别做 SFT |
-| [CharacterFlywheel](https://arxiv.org/abs/2603.01973) | 当前回复的多个候选 | 当前回复 | 当前回复 |
-| [REFUEL](https://arxiv.org/abs/2410.04612) | 从选定回合分叉并续聊 | 分支终局 | 分叉处的动作 |
-| [MUA-RL](https://arxiv.org/abs/2508.18669) | 当前策略与用户、工具交互至终局 | 任务成败 | 轨迹内全部助手动作 |
-
 ## 1. Teacher groundtruth behavior cloning
 
 ### 1.1 Training unit & loss mask
@@ -61,26 +52,59 @@ $$
 
 ## 2. Explicit preference pair for off-policy contrastive
 
-**[DPO §4](https://arxiv.org/pdf/2305.18290#page=4)**　固定数据为同一历史下的 $$(h,a^+,a^-)$$。优化 chosen 与 rejected 的对数概率比，以参考模型的比值为基准。候选来自教师或旧策略时属于 off-policy。偏好标签可基于即时质量，也可基于后续回报。
+### 2.1 Preference pair construction
 
-### 2.1 Preference collection
+逐轮偏好对 $$(h_t,a^+,a^-)$$ 共享同一对话前缀 $$h_t$$。候选回复的来源和排序信号可以独立选择。以下按 chosen / rejected 的判定依据归类。
 
-| 工作 | 标注与切分 | 用途 |
-|---|---|---|
-| [Llama 3 表 6](https://arxiv.org/pdf/2407.21783#page=17) | 逐轮比较再拆成含历史的样本。六次 SFT、DPO 迭代，逐次刷新数据 | [表 7](https://arxiv.org/pdf/2407.21783#page=18) 的 SFT 样本平均 4.7 轮，仅监督每例末答。未说明是否枚举所有前缀 |
-| [初代 ChatGPT](https://openai.com/index/chatgpt/) | 训练员分饰双方写示范。从人机对话随机抽模型消息，重采样后排序 | 偏好标签用于 RM |
-| [HH-RLHF §2.1](https://arxiv.org/abs/2204.05862) | 每轮二选一，只沿选中分支继续收集真人反馈 | 逐回复偏好用于 RM |
-| [Constitutional AI §3–4](https://arxiv.org/abs/2212.08073) | 按原则批评、改写。另由 AI 比较候选 | 改写做 SFT，AI 偏好与人类 helpfulness 反馈用于 RM |
-| [Claude 个人建议研究](https://www.anthropic.com/research/claude-personal-guidance) | 从真实用户反驳中提取过度迎合的场景，合成候选交由 Claude 评估 | 未披露具体优化器和动态用户训练回路 |
+#### Human judgment
 
-### 2.2 Multi-turn preference labels
+标注员读到当前轮为止的历史，对候选回复二选一或排序。
 
-- **[CollabLLM §3](https://arxiv.org/pdf/2502.00640#page=4)**　同一前缀下对每个候选多次续演，以任务结果、用户读写成本及互动质量估计期望价值。主要设置为每候选采样 3 次，最多向后看 2 轮。离线由教师续演，选优做 SFT 或配对做 DPO。在线 PPO 由当前策略续演。[表 6](https://arxiv.org/pdf/2502.00640#page=15) · [Microsoft Research](https://www.microsoft.com/en-us/research/blog/collabllm-teaching-llms-to-collaborate-with-users/)
-- **[Google ACT](https://research.google/blog/learning-to-clarify-multi-turn-conversations-with-action-based-contrastive-self-training/)**　先构造回答与澄清的动作偏好对，再用当前策略采样。动作类型正确时模拟到最终答案，按执行结果替换偏好对中的正例或负例，再做 DPO。偏好训练也可以在线刷新数据。[算法 2](https://arxiv.org/pdf/2406.00222#page=6)
+- **[Llama 3 表 6](https://arxiv.org/pdf/2407.21783#page=17)**　多轮对话中逐轮比较，拆成带历史的偏好对做 DPO。六轮 SFT、DPO 迭代中逐次刷新数据。[表 7](https://arxiv.org/pdf/2407.21783#page=18) 的平均 4.7 轮与仅监督末答描述的是 SFT 样本，未说明是否枚举所有前缀。
+- **[初代 ChatGPT](https://openai.com/index/chatgpt/)**　从人机对话中随机选取一条模型回复，固定此前的历史，重采样多条候选，由训练员排序后训练 RM。
+- **[HH-RLHF §2.1](https://arxiv.org/abs/2204.05862)**　真人每轮二选一，只沿选中分支继续对话。每轮的偏好对用于训练 RM。
+
+#### Model judgment
+
+由模型按给定原则或评分标准比较当前回复。真人日志可提供待评估的前缀。
+
+- **[Constitutional AI §3–4](https://arxiv.org/abs/2212.08073)**　按原则批评、改写得到 SFT 数据。另由 AI 比较候选，将 AI 偏好与真人 helpfulness 偏好合并训练 RM。
+- **[Claude 个人建议研究](https://www.anthropic.com/research/claude-personal-guidance)**　从真实用户反驳中提取过度迎合的场景，合成候选后由 Claude 评估。未披露是否保留显式偏好对及具体优化器。
+
+#### Rollout reward
+
+在同一 $$h_t$$ 分叉，固定用户目标、环境初始状态和后续助手策略 $$b$$。分别执行 $$a_1,a_2$$，让用户与工具按各分支响应。对每个候选多次续聊，用窗口 $$k$$ 内的平均回报估计 $$Q_k^b$$。
+
+$$
+\Delta_k^b(h_t,a_1,a_2)
+= Q_k^b(h_t,a_1)-Q_k^b(h_t,a_2).
+$$
+
+按分差方向标注偏好，方向不确定时跳过。逐轮 DPO 只保留分叉处的回复对，后续轨迹用于评分。
+
+- **[CollabLLM §3](https://arxiv.org/pdf/2502.00640#page=4)**　按任务结果、用户读写成本和互动质量评分。主要设置为每个候选采样 3 次，最多向后看 2 轮。离线由教师续聊，选优做 SFT 或配对做 DPO。在线 PPO 由当前策略续聊。[表 6](https://arxiv.org/pdf/2502.00640#page=15) · [Microsoft Research](https://www.microsoft.com/en-us/research/blog/collabllm-teaching-llms-to-collaborate-with-users/)
+- **[Google ACT 算法 2](https://arxiv.org/pdf/2406.00222#page=6)**　先构造回答与澄清的动作偏好对。当前策略采样的动作类型正确时，模拟到最终答案，按执行结果替换正例或负例，再做 DPO。[Google Research](https://research.google/blog/learning-to-clarify-multi-turn-conversations-with-action-based-contrastive-self-training/)
+- **[REFUEL 算法 1](https://arxiv.org/pdf/2410.04612#page=4)**　同一前缀下分叉续聊，直接回归两条分支的回报差，保留偏好强度。更新方式见 §3.3。
+
+#### Mining from dialogue logs
+
+**相似 context 用于发现策略，同一前缀用于配对。** 从回复前的历史 $$h_t$$ 提取任务阶段、未满足的约束和工具状态，记为 $$c_t$$。结合当轮回复 $$a_t$$ 标注策略 $$d_t$$。后文只用于构造监督信号。
+
+| 日志中可用的信息 | 可提取的信号 |
+|---|---|
+| 只有对话文本 | [ChatMap §3](https://aclanthology.org/2025.findings-acl.617.pdf#page=4) 对相似请求聚类，归纳候选策略及适用条件。[Conversation Redirection §3.1](https://aclanthology.org/2024.findings-emnlp.555.pdf#page=4) 用下一句用户发言的预测概率变化定位转折点，转向本身不代表收益 |
+| 只有成功轨迹 | [Learn-to-Ask §3.3–3.4](https://arxiv.org/pdf/2510.25441#page=4) 从后文提取专家随后收集的信息和停止决策，可用于生成追问候选。恒为成功的终局标签无法区分策略优劣 |
+| 有过程奖励或终局成败 | [Meta IterPO §3.2–3.4](https://arxiv.org/pdf/2511.21638#page=6) 用每轮的前缀、实际回复和后续累计回报拟合逐轮 Q 值。原文用 Q 做 single-turn RL |
+
+**从日志构造弱偏好的一种组合方案**
+
+1. **筛选策略**　固定后续策略 $$b$$，分别考察下一轮用户反应、子目标进展和终局成功。按用户分组交叉拟合各策略的选择概率与预期回报，计算 doubly robust 分数。[Causal-ESC §4.1](https://aclanthology.org/2026.acl-long.886.pdf#page=4) 使用相邻用户发言的情绪变化，这里将估值窗口扩展到后续多轮。
+2. **确定适用条件**　对指定 context，比较组内各策略的平均分。自动发现条件时，用浅层 [policy tree](https://github.com/grf-labs/policytree) 学习 $$c\mapsto d$$。组内平均增益只用于筛选候选策略。
+3. **给具体回复配对**　在同一 $$h_t$$ 下按两种可执行策略分别生成回复，用日志拟合的 $$Q_k^b$$ 估计上式的回报差。仅保留两种策略均有覆盖、留出集上排序稳定的弱偏好对。未观测混杂会限制[因果解释](https://arxiv.org/pdf/2607.03597#page=15)。低覆盖或短长期排序冲突的候选可转交人工评判或分叉验证。
 
 ## 3. Reward modeling to enable on-policy exploration
 
-### 3.1 Traditional single-turn reward model (still requires preference pairs)
+### 3.1 Traditional single-turn reward model (requires preference pairs)
 
 **Pairwise RM**　Bradley–Terry 模型用成对偏好拟合评分函数。训练策略时，RM 可对当前策略新生成的单条回复独立打分。single-turn 限定新采样与奖励的范围，历史可以是多轮的。
 
@@ -150,21 +174,6 @@ $$
 | [REFUEL 算法 1](https://arxiv.org/abs/2410.04612) | 同一历史分叉，拟合两条续演轨迹的终奖差与分叉动作相对对数概率的变化 | 只更新所选回合。Setting One 动态生成用户回复，Setting Two 预选后续问题 |
 | [Koa 附录 B.2](https://arxiv.org/pdf/2609.15066v2#page=15) | 临时移除必要工具，恢复后再生成一轮验证调用 | 恢复轮只评分，梯度只通过前一受限决策 |
 | [SWEET-RL §4](https://arxiv.org/html/2503.15478v1#S4) | 用整局偏好和训练期参考信息拟合逐轮优势，再给同一历史下的新动作排序 | 策略只读可见历史，逐轮 DPO，减少反复续演 |
-
-#### Ablation plan
-
-**假设**　保持策略可见历史与终局目标相同，训练期 critic 额外读取显式 dialogue state，有助于逐轮归因和错误恢复。
-
-| 组别 | 训练信号 | 对照变量 |
-|---|---|---|
-| A | 仅终奖，轨迹内共享优势 | 基线 |
-| B | A 加可核验的中间状态奖励 | B vs. A，reward shaping |
-| C | 保留 A 的终局目标，逐轮 critic 只读历史和候选动作 | C vs. A，逐轮归因 |
-| D | C 的 critic 增加私有目标、披露状态、授权与工具状态 | D vs. C，显式状态的增量价值 |
-
-- **控制项**　助手起点、策略可见信息、任务划分、用户分布、交互预算。先按会话、模板或实体划分数据，再拆前缀和采样分支。
-- **指标**　成功率、必要追问率、多余追问率、未授权操作率、失败恢复率、交互成本。跨模拟器与真人复核。
-- **SFT 对照**　固定目标 token、权重和截断规则，比较逐前缀与整段 assistant-only 的成本和效果。另测仅保留原对话末答。
 
 ## 论文索引
 
